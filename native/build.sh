@@ -11,9 +11,11 @@ WINDRES=${WINDRES:-x86_64-w64-mingw32-windres}
 
 for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
     [ -f "assets/w$i.jpg" ] || { echo "missing assets/w$i.jpg (run tools/gen_assets.py)" >&2; exit 1; }
-    # 360x120 thumbnails (timeline strip, calendar cells): rebuilt when the scene changes
-    if [ ! -f "assets/t$i.jpg" ] || [ "assets/w$i.jpg" -nt "assets/t$i.jpg" ]; then
-        command -v convert >/dev/null || { echo "assets/t$i.jpg is stale and ImageMagick is missing" >&2; exit 1; }
+    # 360x120 thumbnails (timeline strip, calendar cells) are committed; file times mean
+    # nothing after a fresh checkout, so rebuild only when one is missing or THUMBS=1 is set
+    # (do that after regenerating the scenes; needs ImageMagick)
+    if [ ! -f "assets/t$i.jpg" ] || [ "${THUMBS:-0}" = 1 ]; then
+        command -v convert >/dev/null || { echo "assets/t$i.jpg must be built and ImageMagick is missing" >&2; exit 1; }
         convert "assets/w$i.jpg" -filter Catrom -resize '360x120^' -gravity center -extent 360x120 \
             -strip -quality 82 -sampling-factor 4:2:0 "assets/t$i.jpg"
     fi
