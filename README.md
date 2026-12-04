@@ -1,133 +1,114 @@
-# Icewind Dale Weather Helper
+# Icewind Dale Almanac
 
-The **Icewind Dale Weather Helper** is a GUI-based tool designed to manage and track weather events in the Icewind Dale setting for tabletop RPG campaigns. It generates dynamic weather schedules, displays detailed descriptions of weather events, and provides an interactive weather bar for tracking the current hour.
+A weather and calendar tool for Dungeon Masters running campaigns in Icewind Dale. It rolls the weather hour by hour, tracks the Harptos calendar, and keeps your events, reminders and notes, so the current conditions are one glance away during a session.
 
----
+It is a single native Windows program of about 1.4 MB. There is nothing to install, it starts instantly, and it uses no CPU while idle.
+
+## Download
+
+Get `release/IcewindDaleWeatherHelper.exe` and run it. It needs 64-bit Windows.
+
+The exe is not signed, so Windows SmartScreen may warn on first launch. Choose **More info → Run anyway**.
 
 ## Features
 
-- **Dynamic Weather Progression**:
-  - Automatically generates a 24-hour weather schedule based on dice rolls.
-  - Implements logical progression between weather events.
+- **Seeded, chained weather.** One seed rolls the whole campaign. Each day continues from the night before, and the same seed always gives the same weather.
+- **The current hour at a glance.** A realistic scene of the weather, its name, the temperature with cold tier and save DC, wind, severity, natural light, the forecast and every effect in play.
+- **Time control.** Step the clock by 5 minutes, 30 minutes or an hour in either direction, or drag along the 24-hour timeline. Stepping past midnight advances the day.
+- **Harptos calendar.** Months, tendays, festivals, Shieldmeet and the phases of Selûne, with each recorded day's weather and temperature.
+- **Events and reminders.** One-time or repeating, lasting from 1 to 30 days. Every day of a multi-day event opens the same event and note.
+- **Notes** for each day, and an **upcoming** list for the next ten days.
+- **Wind sound** that follows the weather, with an **Interior** mode that muffles it as heard from indoors.
+- **°F / °C** switch.
+- **Dice ledger** showing every roll behind a day, hidden behind a small dice button until you want it.
+- **Backup** export and import as a JSON file.
 
-- **Interactive Weather Bar**:
-  - Visual representation of weather for the entire day.
-  - Clickable bar allows quick navigation to specific hours.
+## Keys
 
-- **Detailed Weather Descriptions**:
-  - Displays weather effects, penalties, and flavor text for each event.
+| Key | Action |
+|---|---|
+| Right or Space / Left | Forward / back 1 hour |
+| Shift + Right / Left | Forward / back 30 minutes |
+| Ctrl + Right / Left | Forward / back 5 minutes |
+| N | Advance to the next day |
+| Ctrl + Z | Undo the last day step or event deletion |
+| PgUp / PgDn | View the previous / next day |
+| T or Esc | Back to today |
+| E | New event or reminder |
+| O | Write a note |
+| M | Sound on / off |
+| I | Interior (muffled) sound |
+| F2 | Settings |
+| F1 | Show all keys |
 
-- **Rich Text Support**:
-  - Styled descriptions with bold, italic, and underlined text.
+## Your data
 
-- **Customizable UI**:
-  - Modern aesthetics using `CustomTkinter`.
-  - Dark mode support with icy blue accents.
+The campaign is saved automatically to `%APPDATA%\IcewindDaleAlmanac\state.json`. For a portable setup, put a `state.json` next to the exe and it will be used instead.
 
----
+Use **Settings → Export** to make a backup file and **Import** to restore one.
 
-## Native Windows App
+## Building from source
 
-The shipped program is a native Win32 app written in C (`native/`): a single ~1.4 MB exe with no Python or other runtime inside. It starts instantly and uses no CPU while idle. The weather scenes are raster images embedded in the exe.
+The app is written in C and lives in `native/`. It links only DLLs that ship with Windows.
 
-It combines the realistic scenes with the features of the "Almanac of the Everlasting Rime" web version: seeded weather that chains from day to day, the Harptos calendar with moon phases and festivals, temperature with the cold DC table (°F/°C), wind, severity, natural light and forecast, a 24-hour timeline, the effects in play, a collapsible dice ledger, events, reminders and notes per day, settings, JSON backup import/export (compatible with the web version's backups) and a synthesised wind sound with an Interior (muffled) mode. Events and reminders can last several days.
+Build the exe on Linux with `mingw-w64` installed:
 
-- Ready-made exe: `release/IcewindDaleWeatherHelper.exe`
-- Build it yourself (needs `mingw-w64`): `native/build.sh`
-- Run the tests (needs `gcc` and `node`): `native/test/run.sh`
-- Regenerate the scene images (needs `numpy` and `Pillow`): `python3 tools/gen_assets.py`
+```bash
+native/build.sh
+```
 
-Main keys: Right or Space +1 hour, Left −1 hour, Shift+arrows ±30 minutes, Ctrl+arrows ±5 minutes, N advance the day, Ctrl+Z step back, T today, E new event, O note, M sound, I interior, F2 settings, F1 all keys. Details are in `native/README.md` and `native/SPEC.md`.
+The result is `native/build/IcewindDaleWeatherHelper.exe`.
 
-Your campaign is saved to `%APPDATA%\IcewindDaleAlmanac\`.
+Run the tests (needs `gcc` and `node`):
 
-`main.py` is the original Python/CustomTkinter version, kept for reference.
+```bash
+native/test/run.sh
+```
 
----
+Regenerate the twelve scene images (needs Python with `numpy` and `Pillow`), then rebuild their thumbnails (needs ImageMagick):
 
-## Python Version (original)
+```bash
+python3 tools/gen_assets.py
+```
 
-### Prerequisites
-- Python 3.8+
-- The following Python libraries must be installed:
-  - `customtkinter`
-  - `tkinter` (included with Python)
-  - `Pillow`
+```bash
+THUMBS=1 native/build.sh
+```
 
-Install the required libraries with:
+More detail is in [native/README.md](native/README.md), and the full behaviour is specified in [native/SPEC.md](native/SPEC.md).
+
+## Repository layout
+
+```
+native/src/      C sources: weather engine, saved state, sound, user interface
+native/assets/   The twelve weather scenes and their thumbnails
+native/test/     Tests, including a comparison of the engine against its JavaScript reference
+tools/           Script that generates the scene images
+release/         The ready-made exe
+Images/          Application icon
+main.py          The original Python version (see below)
+```
+
+## Original Python version
+
+`main.py` is the first version of this tool, a small CustomTkinter app that rolls one day of weather at a time. It is kept for reference and is no longer the shipped program.
+
+To run it:
+
 ```bash
 pip install customtkinter Pillow
 ```
 
-### Running the Application
-1. Clone or download the repository.
-2. Ensure the `auril.ico` file is in the `Images` directory.
-3. Run the `main.py` script:
-   ```bash
-   python main.py
-   ```
+```bash
+python main.py
+```
 
-### Packaging the Application
-To create a standalone executable:
-1. Install `PyInstaller`:
-   ```bash
-   pip install pyinstaller
-   ```
-2. Build the executable:
-   ```bash
-   pyinstaller --onefile --noconsole --icon=Images/auril.ico --add-data "Images/auril.ico;Images" main.py
-   ```
-3. The executable will be located in the `dist` folder.
-
----
-
-## Usage
-
-1. Launch the application.
-2. Click **New Day** to generate a new weather schedule.
-3. Use the **interactive weather bar** to view weather details for specific hours.
-4. The application automatically adjusts the UI size for readability.
-
----
-
-## Known Issues
-Window Resizing Bug:
-When the system screen scaling (DPI settings) is set to anything other than 100%, the window size gradually grows each time it is re-rendered (e.g., when changing the displayed weather).
-Workaround: Set screen scaling to 100% in your display settings to avoid this issue.
-
----
+Known issue: with Windows display scaling above 100%, its window grows each time the displayed weather changes.
 
 ## Attribution
 
-The core logic for the weather progression system was inspired by a post on Reddit:
-- [DMAcademy - Weather Events and Effects Tracker](https://www.reddit.com/r/DMAcademy/comments/j1148q/i_created_a_weather_events_and_effects_tracker/) by **Jee_Day_Eye**. Special thanks to them for their brilliant idea!
-
----
-
-## Folder Structure
-```
-IcewindDaleWeatherHelper/
-│
-├── main.py               # Main script
-├── Images/
-│   └── auril.ico         # Icon file
-└── README.md             # Project documentation
-```
-
----
+The weather progression rules come from a Reddit post by **Jee_Day_Eye**: [I created a weather events and effects tracker](https://www.reddit.com/r/DMAcademy/comments/j1148q/i_created_a_weather_events_and_effects_tracker/).
 
 ## License
 
 This project is free to use and modify. Credit to **Jee_Day_Eye** for the original weather tracking logic.
-
----
-
-## Notes
-
-- Ensure the `auril.ico` file is in the correct location to avoid errors during runtime.
-- For issues with the `.ico` file in standalone executables, ensure it is included using the `--add-data` flag with `PyInstaller`.
-
-Happy adventuring in the frozen lands of Icewind Dale!
-
-
-This `README.md` covers all essential details, including features, installation, usage, and attribution. Let me know if you'd like any changes!
