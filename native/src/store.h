@@ -41,7 +41,7 @@
  *    "yearNames": {"1489": "Year of the Warrior Princess"},
  *    "notes": {"543869": "free text"},
  *    "events": [{"id": "e...", "abs": 543869, "title": "...", "type": "natural",
- *                "repeat": "none", "details": ""}],
+ *                "repeat": "none", "details": ""}],      (+ "days": n when n > 1, last)
  *    "ui": {"chainNoteHidden": false, "calYear": 1489, "calMonth": 0}
  *  }
  *  The web writes it with JSON.stringify(snapshot()) (compact). A backup file is
@@ -53,7 +53,10 @@
  *  for the same state (numbers formatted as ECMAScript Number.prototype.toString).
  *
  *  Native save file: the same compact v2 object followed by one extra key "native"
- *  (window placement, sound) that the web app ignores. "native" is never exported.
+ *  (window placement, sound, interior, dice ledger open) that the web app ignores. "native"
+ *  is never exported. Native key order: "sound", "interior", "maximized", "ledger", then
+ *  "x" "y" "w" "h" when the
+ *  window rect is known; an old "tab" key is ignored.
  *
  *  v1 migration (web: localStorage "iwd-weather-v1", used only when no v2 save exists):
  *  an object with a non-empty string "seed" becomes
@@ -90,6 +93,9 @@
  *       type    one of natural|unnatural|auril|reminder, else "natural"
  *       repeat  one of none|newmoon|fullmoon|tenday|monthly|yearly, else "none"
  *       details string ? first 2000 UTF-16 code units (NOT trimmed here) : ""
+ *       days    NATIVE ONLY (the web's cleanEvent drops the key): isInt ? clamp(days, 1,
+ *               ALM_EVENT_DAYS_MAX) : 1. Written after "details", and only when > 1, so a
+ *               file whose events all last one day is byte-identical to the web's.
  *  ui          chainNoteHidden = !!ui.chainNoteHidden;
  *              calYear  = isInt ? ui.calYear : monthOf(selAbs).year
  *              calMonth = isInt && 0..11 ? ui.calMonth : monthOf(selAbs).month
@@ -129,6 +135,7 @@ extern "C" {
 #define ALM_MOON_OFFSET_MIN    (-30.0)
 #define ALM_MOON_OFFSET_MAX    30.0
 #define ALM_MAX_EVENTS         20000   /* native safety cap (web: unlimited) */
+#define ALM_EVENT_DAYS_MAX     30      /* longest event span in days (one Harptos month) */
 #define ALM_MAX_NOTE_BYTES     (256 * 1024)
 #define ALM_MAX_FILE_BYTES     (32 * 1024 * 1024)
 #define ALM_UPCOMING_DAYS      10      /* upcoming list covers base .. base + 10 (11 days) */
@@ -194,7 +201,18 @@ typedef struct AlmEvent {
     AlmEvType type;
     IwdRepeat repeat;
     char     *details;     /* trimmed by the form, <= 2000 UTF-16 units, may be "" */
+    int       days;        /* span: each occurrence lasts 1..ALM_EVENT_DAYS_MAX days */
 } AlmEvent;
+
+/* Multi-day spans (native). An occurrence that starts on day S (any day iwd_occurs_on
+ * accepts for the event's anchor and repeat) covers S .. S + days - 1, whatever lies in
+ * between (month ends, festival days, Shieldmeet, the year's end). When occurrences overlap
+ * (a span longer than its repeat interval, e.g. 15 days every tenday) a day belongs to the
+ * LATEST occurrence covering it: the event shows once on that day and its day count
+ * restarts at each new occurrence.
+ * Returns the 0-based day of the span on abs, or -1 when the event is not on abs;
+ * *occ_start (may be NULL) receives the occurrence's first day. */
+int alm_event_span_day(const AlmEvent *e, int32_t abs, double moon_offset, int32_t *occ_start);
 
 /* One mark shown on a day: a user event, or the built-in new-moon sacrifice
  * (calendar.js NEW_MOON: type auril, title "New moon — sacrifice to Auril",
@@ -205,6 +223,9 @@ typedef struct AlmMark {
     AlmEvType       type;
     const char     *title;   /* full title (tooltip) */
     const char     *chip;    /* chip text: builtin "Sacrifice to Auril", else the title */
+    int             span_day;   /* 0-based day of the event's span on this day (0 builtin) */
+    int             span_len;   /* event->days (1 builtin) */
+    int32_t         span_start; /* first day of the occurrence shown on this day */
 } AlmMark;
 
 #define ALM_NEW_MOON_TITLE "New moon — sacrifice to Auril"
@@ -216,7 +237,8 @@ typedef struct AlmMark {
  * ============================================================================== */
 
 typedef struct AlmUi {
-    bool    chain_note_hidden;   /* hides "Days are chained..." note */
+    bool    chain_note_hidden;   /* web: hides its "Days are chained..." note. The native UI
+                                    has no such note; the flag is kept for the web's sake */
     int32_t cal_year;            /* calendar page shown */
     int     cal_month;           /* 0..11 */
 } AlmUi;
@@ -224,10 +246,11 @@ typedef struct AlmUi {
 /* Native-only preferences, saved under "native" in the save file, never exported. */
 typedef struct AlmNative {
     bool    sound;               /* wind ambience on (web: always starts off) */
+    bool    interior;            /* sound muffled as heard indoors (sound only) */
     bool    has_rect;            /* window rect below is valid */
     int32_t win_x, win_y, win_w, win_h;   /* restored (non-maximised) window rect, px */
     bool    maximized;
-    int     tab;                 /* last secondary tab (UI-defined index) */
+    bool    ledger;              /* the dice ledger under the footer is open */
 } AlmNative;
 
 typedef struct Almanac {
@@ -258,7 +281,6 @@ typedef struct Almanac {
     uint32_t   epoch;            /* bumped whenever the day list is replaced (cache key) */
 
     /* ---- runtime only ---- */
-    bool       playing;
     bool       busy;             /* an advance/transition animation is running */
     uint64_t   rand_state;       /* entropy for randomSeed / event ids (see alm_seed_entropy) */
 } Almanac;
@@ -347,7 +369,7 @@ typedef enum AlmImportStatus {
 } AlmImportStatus;
 
 /* importBackup: on success the whole state is replaced by clean(obj) + applyState, then
- * started = (obj.started is a non-zero number) ? obj.started : now_ms; playing = false.
+ * started = (obj.started is a non-zero number) ? obj.started : now_ms.
  * Native prefs (a->native) are kept. The UI then closes Settings, re-renders, saves and
  * toasts "Backup restored · N day(s), M event(s)" (see alm_fmt_import_toast). */
 AlmImportStatus alm_import_json(Almanac *a, const char *json, size_t len, double now_ms);
@@ -373,8 +395,15 @@ static inline int32_t alm_abs_of(const Almanac *a, int32_t index) { return a->st
 bool alm_today_abs(const Almanac *a, int32_t *abs_out);
 /* Weather day for an abs day, or NULL if none generated there. */
 const IwdDay *alm_weather_of(const Almanac *a, int32_t abs);
-/* hourNow(): clamp(floor(time), 0, 23). */
+/* hourNow(): clamp(floor(time), 0, 23). The rules (weather, temperature, cold table,
+ * light, effects) are per whole hour and always read this. */
 int alm_hour_now(const Almanac *a);
+/* Clock of the viewed day in whole minutes 0..1439, consistent with alm_hour_now():
+ *   h = alm_hour_now(a); m = floor((time - h) * 60 + 1e-6) clamped to 0..59; h * 60 + m.
+ * The UI formats every clock from this ("%02d:%02d"), never from iwd_fmt_clock (which
+ * floors frac * 60 and could print 5/60 as ":04"). A legacy fractional time such as
+ * 13.7283 from a web backup reads as 13:43 (823). */
+int alm_minute_now(const Almanac *a);
 /* True when there is weather on screen (n_days > 0 && view >= 0); otherwise the UI shows
  * the intro ("Before the First Dawn" / "The Dale Awaits"). */
 bool alm_has_view(const Almanac *a);
@@ -401,9 +430,7 @@ enum {
     ALM_FX_DAY_TOAST     = 1 << 4,   /* show the marks of out->toast_abs (alm_day_toast) */
     ALM_FX_TOAST         = 1 << 5,   /* show out->toast (plain text, may contain <b>..</b>) */
     ALM_FX_ANNOUNCE      = 1 << 6,   /* screen-reader summary changed (alm_fmt_announce) */
-    ALM_FX_BECKON        = 1 << 7,   /* highlight the Advance Day button */
-    ALM_FX_STOP_BECKON   = 1 << 8,
-    ALM_FX_REJECTED      = 1 << 9    /* action ignored (busy, out of range) */
+    ALM_FX_REJECTED      = 1 << 7    /* action ignored (busy, out of range) */
 };
 #define ALM_FX_RENDER_ALL (ALM_FX_RENDER_DAY | ALM_FX_RENDER_HOUR | ALM_FX_RENDER_CAL)
 
@@ -423,7 +450,8 @@ typedef struct AlmResult {
  * Otherwise current + 1; if view != current the view first returns to today. Then
  * current = view = target, sel_abs = currentAbs, calendar shows its month, time = land_time.
  * land_time: the web lands at 0 and tweens to IWD_SETTLE_HOUR (12); pass 12 for web parity,
- * or 0 when the advance came from stepping an hour past 23 (native hour stepping, SPEC 6.2).
+ * or the carried-over clock when the advance came from a time step past midnight (native
+ * minute stepping, alm_step_minutes, SPEC 6.2).
  * Rejected when busy or target >= IWD_MAX_DAYS. Day toast lead: first "The expedition
  * begins", else "Today". */
 AlmResult alm_advance(Almanac *a, double land_time);
@@ -435,51 +463,43 @@ AlmResult alm_advance(Almanac *a, double land_time);
  * ANNOUNCE when the view changed. Always SAVE. */
 AlmResult alm_select(Almanac *a, int32_t abs, bool from_calendar);
 
-/* setCurrent(abs) (double click / "Set as current day" / Shift+Enter): today jumps there.
+/* setCurrent(abs) (double click / "Make this day today" in the UI): today jumps there.
  *  i < 0   -> toast "The expedition begins on <b>DATE</b>. Change the start date in
  *             Settings to begin earlier."  (no change)
  *  i >= MAX-> toast "Beyond the almanac: at most 3650 days can be recorded."
  *  i == current -> just select(abs) if not already selected
  *  else roll days, current = view = i, sel_abs = abs, (time = 12 if from intro),
- *       stop beckon, day toast "Today is now" or, with no marks, toast
+ *       day toast "Today is now" or, with no marks, toast
  *       "Today is now <b>DATE</b>". */
 AlmResult alm_set_current(Almanac *a, int32_t abs);
 
 /* stepDay(dir): select(abs_of(view + dir)) when not busy, view >= 0 and in range. */
 AlmResult alm_step_day(Almanac *a, int dir);
 
-/* Set the clock of the viewed day (timeline click/drag, Home/End, playback). Clamped to
- * [0, 23.9999]; stops playback when stop_playing. Rejected without a view. Sets
- * RENDER_HOUR | SAVE; during a drag the UI may defer the save to the mouse release. */
-AlmResult alm_set_time(Almanac *a, double t, bool stop_playing);
+/* Set the clock of the viewed day (timeline scrubbing, undo, the party clock). Clamped to
+ * [0, 23.9999]. Rejected without a view. Sets RENDER_HOUR | SAVE. */
+AlmResult alm_set_time(Almanac *a, double t);
 
-/* Native hour stepping (Right/Space = +1, Left = -1), SPEC 6.2:
- *   within the day: time = hour + dir (whole hours, i.e. HH:00)
- *   +1 at hour 23: view != current -> select(abs_of(view + 1)) and time 0 (rejected at
- *                  MAX_DAYS); view == current -> alm_advance(a, 0) (today moves on)
- *   -1 at hour 0 : view > 0 -> select previous day, time 23; else rejected
- * Stops playback. ANNOUNCE + SAVE. */
-AlmResult alm_step_hour(Almanac *a, int dir);
-
-/* Play/pause the viewed day. Starting at time >= 23.9 restarts from 0. Rejected when busy
- * or without a view. Pausing floors time to the whole hour (deviation: the web keeps the
- * fraction) and sets SAVE. */
-AlmResult alm_toggle_play(Almanac *a);
-/* Playback tick: advance time by dt_hours (web: real seconds / IWD_SECONDS_PER_HOUR).
- * Past 24: if view < limit (limit = view <= current ? current : n_days - 1) the next day
- * opens at time - 24 (sel_abs and calendar follow); else time = 23.99, playing stops, and
- * BECKON if view == current. */
-AlmResult alm_play_tick(Almanac *a, double dt_hours);
+/* Native time stepping (SPEC 6.2). delta in minutes; the UI sends +-5, +-30, +-60.
+ * m = alm_minute_now(a), n = m + delta; time is always stored as minutes / 60.0:
+ *   0 <= n < 1440 : time = n / 60.0
+ *   n >= 1440     : view != current -> select(abs_of(view + 1)), time = (n - 1440) / 60.0
+ *                                       (REJECTED at IWD_MAX_DAYS, nothing changes)
+ *                   view == current -> alm_advance(a, (n - 1440) / 60.0): today moves on
+ *                                       (REJECTED when the almanac is full)
+ *   n < 0         : view > 0 -> select(abs_of(view - 1)), time = (n + 1440) / 60.0
+ *                              (today does NOT move back; the DM now views yesterday)
+ *                   view == 0 -> REJECTED
+ * Rejected when busy, without a view, for delta == 0 or |delta| >= 1440. Sets
+ * ANNOUNCE | SAVE | RENDER_HOUR (plus whatever select / advance set). */
+AlmResult alm_step_minutes(Almanac *a, int delta);
 
 /* setUnit(u). */
 AlmResult alm_set_unit(Almanac *a, bool celsius);
-/* Hide the chained-days note (its X button). */
-AlmResult alm_hide_chain_note(Almanac *a);
 
-/* Calendar paging: step(dir) by months (wraps the year), or showMonthOf(abs). Paging sets
+/* Calendar paging: step(dir) by months (wraps the year). Paging sets
  * SAVE (the web debounces it by ALM_SAVE_SOON_MS). */
 AlmResult alm_cal_step(Almanac *a, int dir);
-void      alm_cal_show_month_of(Almanac *a, int32_t abs);
 /* "Today" button: select(today or start_abs). */
 AlmResult alm_cal_today(Almanac *a);
 
@@ -512,7 +532,8 @@ typedef struct AlmSettingsForm {
     int32_t yn_year;
     bool    yn_year_valid;
     char    yn_name[4 * ALM_YEARNAME_MAX_UNITS + 1];
-    /* temperature + note */
+    /* temperature + note: the native dialog has no controls for these; they stay as
+     * alm_settings_fill set them, so Apply writes them back unchanged */
     bool celsius;
     bool show_chain_note;
     /* advanced */
@@ -575,15 +596,33 @@ size_t alm_normalize_seed(const char *in, char *buf, size_t cap);
  * base36(now_ms) + base36(floor(rand * 1e6)) anchored on abs. An update keeps the stored
  * event's id and anchor abs (the web never moves an event); abs is then ignored.
  * At ALM_MAX_EVENTS a new event is REJECTED with a toast. Sets *was_update.
- * Toast: "<b>TITLE</b> updated" / "<b>TITLE</b> added to the almanac". */
+ * Toast: "<b>TITLE</b> updated" / "<b>TITLE</b> added to the almanac".
+ * alm_event_save keeps an updated event's days (new events last 1 day). */
 AlmResult alm_event_save(Almanac *a, const char *id, int32_t abs, const char *title,
                          AlmEvType type, IwdRepeat repeat, const char *details,
                          double now_ms, bool *was_update);
-/* deleteEvent (all occurrences of a repeating event). Toast "<b>TITLE</b> removed". */
+/* The same with a span length: days 1..ALM_EVENT_DAYS_MAX (clamped); days <= 0 keeps an
+ * updated event's length (1 for a new event). The anchor never moves, so editing from any
+ * day of a span edits the one event and its days count from the anchor. */
+AlmResult alm_event_save_span(Almanac *a, const char *id, int32_t abs, const char *title,
+                              AlmEvType type, IwdRepeat repeat, const char *details, int days,
+                              double now_ms, bool *was_update);
+/* deleteEvent (all occurrences of a repeating event, every day of a span). Toast
+ * "<b>TITLE</b> removed", plus " · all N days" for a span. */
 AlmResult alm_event_delete(Almanac *a, const char *id);
 const AlmEvent *alm_event_find(const Almanac *a, const char *id);
+/* Native undo of a deletion. alm_event_dup deep-copies an event (false on out of memory;
+ * dst is then empty); alm_event_release frees such a copy. alm_event_index: the event's
+ * position in a->events, -1 if absent. alm_event_restore re-inserts a copy with its
+ * original id, anchor, type, repeat, details and days at position index (clamped; the
+ * array order decides ties in eventsOn); REJECTED when the id is already present, the
+ * anchor is invalid or the almanac is full. Toast "<b>TITLE</b> restored". */
+bool alm_event_dup(AlmEvent *dst, const AlmEvent *src);
+void alm_event_release(AlmEvent *e);
+int  alm_event_index(const Almanac *a, const char *id);
+AlmResult alm_event_restore(Almanac *a, const AlmEvent *ev, int index);
 
-/* eventsOn(abs): user events occurring on abs, sorted by type priority then anchor abs
+/* eventsOn(abs): user events occurring on abs (on any day of a span), sorted by type priority then anchor abs
  * (stable: ties keep array order). allOn(abs): the built-in new-moon mark first when the
  * moon is new that day, then eventsOn. Return the total count; write at most cap (out may be
  * NULL with cap 0 to count). AlmMark / AlmEvent pointers stay valid only until the event
@@ -593,8 +632,19 @@ int alm_marks_on(const Almanac *a, int32_t abs, AlmMark *out, int cap);
 
 /* Day panel event meta line: builtin ALM_NEW_MOON_META; else
  * "<Type label> · <"One-time" | repeat label>" + (repeat && abs != anchor ?
- * " · since <short date> <year>" : "")   e.g. "Auril · Every tenday · since 3 Hammer 1489" */
+ * " · since <short date> <year>" : "")   e.g. "Auril · Every tenday · since 3 Hammer 1489"
+ * A span adds " · Day <k> of <n> · <alm_fmt_span_range of this occurrence>", e.g.
+ * "Natural · Every year · since 3 Hammer 1489 · Day 2 of 5 · 3–7 Hammer". */
 size_t alm_fmt_mark_meta(const AlmMark *m, int32_t shown_abs, char *buf, size_t cap);
+/* The days start .. start + days - 1 (days clamped to 1..ALM_EVENT_DAYS_MAX) as short
+ * dates whose inner spaces are U+00A0 (a date never wraps inside itself):
+ *   1 day                 "5 Hammer"
+ *   within one month      "5–9 Hammer"
+ *   otherwise             "30 Hammer – 1 Alturiak", "30 Hammer – Midwinter" */
+size_t alm_fmt_span_range(int32_t start, int days, char *buf, size_t cap);
+/* Chip text of a mark: the chip text, then for a span " · day <k> of <n>" (in progress), or
+ * with starts true " · <n> days" (an Upcoming row where the span begins). */
+size_t alm_fmt_mark_chip(const AlmMark *m, bool starts, char *buf, size_t cap);
 
 /* setNote(abs, text): text with a non-blank trim() is stored verbatim (insertion order kept
  * for an existing key), otherwise the note is deleted. Native cap ALM_MAX_NOTE_BYTES. */
@@ -631,19 +681,25 @@ typedef struct AlmCell {
 int alm_month_cells(const Almanac *a, AlmCell out[32]);
 /* Accessible label: date · moon name · "sacrifice to Auril" · "<dominant>, low <temp>" ·
  * event titles · "has notes" · "current day" · "expedition start" (non-empty parts joined
- * by " · "; festival cells append ", festival"). */
+ * by " · "). A festival cell adds nothing more: its date already names the festival
+ * (the web's aria-label appends ", festival"). */
 size_t alm_fmt_cell_label(const Almanac *a, const AlmCell *c, char *buf, size_t cap);
 
 /* Upcoming: days base..base+10 with at least one mark, base = today or start_abs.
  * Each item: abs, rel = relDays(abs - base), short date. Note line:
  * "next ten days from today" (today set) / "from the expedition start". Empty list text:
- * "Nothing marked for the next ten days." */
+ * "Nothing marked for the next ten days."
+ * Native: a span is listed once, on the row where its occurrence starts (or on the first
+ * row, base, while it is already in progress there); n_marks counts the listed marks only
+ * and days whose only marks are continuing spans have no row. alm_upcoming_marks gives a
+ * row's listed marks (same rules, same order as alm_marks_on). */
 typedef struct AlmUpcoming {
     int32_t abs;
     int32_t rel_days;
     int     n_marks;
 } AlmUpcoming;
 int alm_upcoming(const Almanac *a, AlmUpcoming out[ALM_UPCOMING_DAYS + 1]);
+int alm_upcoming_marks(const Almanac *a, const AlmUpcoming *row, AlmMark *out, int cap);
 
 /* Day panel texts for sel_abs (calendar.js renderDetail):
  *  eyebrow: i < 0 "Before the expedition"; today "Today · Day N of the expedition";
@@ -699,22 +755,15 @@ typedef struct AlmHero {
 } AlmHero;
 void alm_hero(const Almanac *a, AlmHero *out);
 
-/* Advance button (renderControls):
- *   current < 0      main "Begin the Expedition"  sub "d12 opens <start date>"
- *   current+1 >= MAX main "The Almanac Is Full"    sub "3650 days recorded"
- *   else             main "Advance to <short date of current+1>"
- *                    sub  "<carry event> carries on · <rem> h left" (carry elapsed > 0)
- *                      or "<carry event> rolls in at midnight"
- * During the transition the web shows "Rolling the First Dawn…" / "Night Runs Out…" then
- * "Dawn Breaks…" with sub "continuing the same chain" (native: optional).
- * Day navigator label: view >= 0 ? "<short date> · Day <view+1>" : "No days yet";
- * prev disabled when busy or view <= 0; next disabled when busy, view < 0 or
- * view + 1 >= MAX. */
+/* Advance button (renderControls), one line in the native UI:
+ *   current < 0      "Begin the Expedition"
+ *   current+1 >= MAX "The Almanac Is Full"  (disabled)
+ *   else             "Advance to <short date of current+1>"
+ * Day navigator buttons: prev disabled when busy or view <= 0; next disabled when busy,
+ * view < 0 or view + 1 >= MAX. */
 typedef struct AlmControls {
     char main[96];
-    char sub[128];
     bool advance_enabled;
-    char day_nav[96];
     bool prev_enabled, next_enabled;
 } AlmControls;
 void alm_controls(const Almanac *a, AlmControls *out);
